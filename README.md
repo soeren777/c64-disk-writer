@@ -4,6 +4,10 @@ A small Windows XP front end for [OpenCBM](https://spiro.trikaliotis.net/opencbm
 
 It is a single `.hta` file and needs no installation besides OpenCBM.
 
+![C64 Disk Writer main window](screenshot.png)
+
+*Preview with sample data. The window looks slightly different on Windows XP.*
+
 ## Requirements
 
 - Windows XP (32-bit) with a built-in parallel port
@@ -79,3 +83,7 @@ Two OpenCBM behaviours worth knowing:
 ## Game images
 
 This repository contains no games. Please do not add any: most are protected by copyright.
+
+## License
+
+[MIT](LICENSE). OpenCBM is a separate project under the GPLv2 and is not included here.
