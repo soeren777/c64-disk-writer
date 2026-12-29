@@ -12,13 +12,13 @@ button { font-family:Tahoma,Arial,sans-serif; font-size:12px; height:28px; width
 button.big { height:46px; font-size:14px; font-weight:bold; }
 button.small { width:auto; height:22px; margin:0; }
 #statusBox { padding:8px; font-size:14px; font-weight:bold; background:#2c2166; color:#ffffff; margin:8px 0; height:36px; }
-#logBox { width:100%; height:170px; font-family:"Lucida Console",monospace; font-size:11px; background:#1d1548; color:#d0ccff; border:1px solid #8a7fd6; }
+#logBox { width:100%; height:150px; font-family:"Lucida Console",monospace; font-size:11px; background:#1d1548; color:#d0ccff; border:1px solid #8a7fd6; }
 .lab { color:#d0ccff; padding-bottom:3px; }
 </style>
 <script language="JScript">
 // C64 Disk Writer for Windows XP + OpenCBM (XA1541)
 // Plain JScript 5, no additional software required.
-var VERSION = "1.1.0";
+var VERSION = "1.2.0";
 
 var fso = new ActiveXObject("Scripting.FileSystemObject");
 var sh  = new ActiveXObject("WScript.Shell");
@@ -28,6 +28,8 @@ var basePath = "C:\\c64";
 var files = [];          // all games in the selected folder
 var shown = [];          // games visible after filtering
 var busy = false, runId = 0, timer = null;
+var failHook = null;     // set while a series runs: receives errors instead of ending the job
+var DISK_BLOCKS = 664, DISK_FILES = 144;
 
 // ---------- Helpers ----------
 function el(id) { return document.getElementById(id); }
@@ -40,7 +42,7 @@ function setStatus(s, kind) {
 }
 function setBusy(b) {
   busy = b;
-  var ids = ["bAll","bFormat","bWrite","bVerify","bDir","bDetect","bReset","bBase","bReload","selDir","selGame","filter","drive","fast","doFormat"];
+  var ids = ["bAll","bRead","bFormat","bWrite","bVerify","bDir","bDetect","bReset","bBase","bReload","selDir","selGame","filter","drive","fast","doFormat"];
   for (var i = 0; i < ids.length; i++) el(ids[i]).disabled = b;
   el("bUnlock").disabled = !b;
 }
@@ -147,31 +149,64 @@ function showGames() {
   for (var i = 0; i < files.length; i++)
     if (!f || files[i].toLowerCase().indexOf(f) >= 0) { shown.push(files[i]); addOpt(sel, files[i], files[i]); }
 }
-function gameChanged() {
-  var g = game(true);
-  if (!g) return;
-  el("doFormat").checked = g.d64;
-  setStatus(g.file + (g.d64 ? "  (full disk, " + g.tracks + " tracks)" : "  (single file, " + Math.ceil(g.size / 254) + " blocks)"), "");
+function selected() {
+  var o = el("selGame").options, r = [];
+  for (var i = 0; i < o.length; i++) if (o[i].selected) r.push(shown[i]);
+  return r;
 }
-// Returns the selected game or null
-function game(quiet) {
-  var i = el("selGame").selectedIndex;
-  if (i < 0) { if (!quiet) setStatus("Please select a game first.", "bad"); return null; }
-  var g = { file: shown[i] };
-  g.path = fso.BuildPath(el("selDir").value, g.file);
+function gameChanged() {
+  var names = selected(), d64 = false;
+  if (!names.length) return;
+  for (var i = 0; i < names.length; i++) if (/\.d64$/i.test(names[i])) d64 = true;
+  el("doFormat").checked = d64;
+  showSelection();
+}
+// Shows how much space the selection needs
+function showSelection() {
+  var names = selected(), games = [], prg = [], blocks = 0, disks, i, g, t;
+  if (!names.length) return;
+  for (i = 0; i < names.length; i++) {
+    g = gameInfo(names[i]);
+    if (!g) return;
+    games.push(g);
+    if (!g.d64) { prg.push(g); blocks += g.blocks; }
+  }
+  if (games.length == 1 && games[0].d64) { setStatus(games[0].file + "  (full disk, " + games[0].tracks + " tracks)", ""); return; }
+  t = [];
+  if (games.length > prg.length) t.push((games.length - prg.length) + " D64 (one disk each)");
+  if (prg.length) {
+    disks = makeJobs(prg, true).length;
+    g = prg.length + " PRG: " + blocks + " of " + DISK_BLOCKS + " blocks (" + Math.ceil(blocks * 100 / DISK_BLOCKS) + "%)";
+    if (disks > 1) g += el("doFormat").checked ? ", needs " + disks + " disks" : " - too much for one disk!";
+    t.push(g);
+  }
+  setStatus(t.join(" + "), disks > 1 && !el("doFormat").checked ? "bad" : "");
+}
+// Returns the selected game or null, for actions that handle exactly one
+function game() {
+  var names = selected();
+  if (!names.length) { setStatus("Please select a game first.", "bad"); return null; }
+  if (names.length > 1) { setStatus("Please select only one game for this step.", "bad"); return null; }
+  return gameInfo(names[0]);
+}
+function gameInfo(file) {
+  var g = { file: file };
+  g.path = fso.BuildPath(el("selDir").value, file);
   g.size = sizeOf(g.path);
-  if (g.size < 0) { setStatus("File not found: " + g.file, "bad"); return null; }
-  g.d64 = /\.d64$/i.test(g.file);
-  g.name = cbmName(g.file);
+  if (g.size < 0) { setStatus("File not found: " + file, "bad"); return null; }
+  g.d64 = /\.d64$/i.test(file);
+  g.name = cbmName(file);
+  g.blocks = Math.max(1, Math.ceil(g.size / 254));
   if (g.d64) {
     if (g.size == 174848 || g.size == 175531) g.tracks = 35;
     else if (g.size == 196608 || g.size == 197376) g.tracks = 40;
-    else { setStatus("Unsupported D64 size (" + g.size + " bytes).", "bad"); return null; }
+    else { setStatus("Unsupported D64 size: " + file + " (" + g.size + " bytes).", "bad"); return null; }
     g.bytes = g.tracks == 35 ? 174848 : 196608;
     g.errInfo = g.size != g.bytes;
   } else {
     g.tracks = 35;
     g.bytes = g.size;
+    if (g.blocks > DISK_BLOCKS) { setStatus("Too large for one disk: " + file, "bad"); return null; }
   }
   g.tmp  = tmpDir + (g.d64 ? "\\image.d64" : "\\image.prg");
   g.back = tmpDir + (g.d64 ? "\\back.d64"  : "\\back.prg");
@@ -210,11 +245,18 @@ function run(title, cmds, visible, cb) {
     catch (e) { fail("Internal error: " + e.message); }
   }, 400);
 }
-function fail(msg) { setBusy(false); setStatus(msg, "bad"); log("ERROR: " + msg); }
+function fail(msg) {
+  var h = failHook;
+  failHook = null;
+  log("ERROR: " + msg);
+  setStatus(msg, "bad");
+  if (h) h(msg); else setBusy(false);
+}
 function done(msg) { setBusy(false); setStatus(msg, "ok"); log(msg); }
 function unlock() {
   if (!confirm("Only use this if the console window was closed or is stuck.\n\nUnlock the controls?")) return;
   runId++;
+  failHook = null;
   if (timer) { window.clearInterval(timer); timer = null; }
   fail("Operation cancelled. Reset the drive if necessary.");
 }
@@ -290,14 +332,13 @@ function checkVerify(g, backSize, diffText) {
   if (m) return m.length + " differing byte(s). Write again or use another disk.";
   return null;
 }
-function showDir(next) {
+function readDir(next) {
   var out = tmpDir + "\\dir.txt";
   kill(out);
-  run("Reading directory", ["cbmctrl.exe dir " + dev() + " >\"" + out + "\" 2>&1"], false, function () {
-    var s = trim(readText(out));
-    log(s || "(no output)");
-    next(s);
-  });
+  run("Reading directory", ["cbmctrl.exe dir " + dev() + " >\"" + out + "\" 2>&1"], false, function () { next(trim(readText(out))); });
+}
+function showDir(next) {
+  readDir(function (s) { log(s || "(no output)"); next(s); });
 }
 
 // ---------- Buttons ----------
@@ -307,25 +348,211 @@ function askFormat() {
 function begin() { if (busy) return false; setBusy(true); log("----------------------------------------"); return true; }
 function guard(fn) { try { fn(); } catch (e) { fail("Error: " + e.message); } }
 
+// One job = one disk. Every D64 gets its own disk, PRG files share disks.
+function makeJobs(games, format) {
+  var jobs = [], cur = null, i, g;
+  for (i = 0; i < games.length; i++)
+    if (games[i].d64) jobs.push({ d64: true, games: [games[i]], tracks: games[i].tracks, name: games[i].name });
+  for (i = 0; i < games.length; i++) {
+    g = games[i];
+    if (g.d64) continue;
+    // Without formatting the free space is unknown, so everything goes to one disk
+    if (!cur || (format && (cur.blocks + g.blocks > DISK_BLOCKS || cur.games.length >= DISK_FILES))) {
+      cur = { d64: false, games: [], tracks: 35, name: g.name, blocks: 0, used: {} };
+      jobs.push(cur);
+    }
+    g.name = uniqueName(g.name, cur.used);
+    cur.games.push(g);
+    cur.blocks += g.blocks;
+    if (cur.games.length == 2) cur.name = "games";
+  }
+  return jobs;
+}
+function uniqueName(name, used) {
+  var n = name, i = 2;
+  while (used["_" + n]) { n = trim(name.substr(0, 15 - String(i).length)) + " " + i; i++; }
+  used["_" + n] = true;
+  return n;
+}
+function jobLabel(job) {
+  if (job.games.length == 1) return job.games[0].file;
+  var t = [], i;
+  for (i = 0; i < job.games.length && i < 10; i++) t.push("  " + job.games[i].file);
+  if (job.games.length > 10) t.push("  ...");
+  return job.games.length + " PRG files:\n" + t.join("\n");
+}
+function shortLabel(job) { return job.games.length == 1 ? job.games[0].file : job.games.length + " PRG files"; }
+
 function doAll() {
-  var g = game(); if (!g) return;
-  var f = el("doFormat").checked;
-  if (f ? !askFormat() : (g.d64 && !confirm("The D64 will overwrite the entire disk.\n\nContinue?"))) return;
+  var names = selected(), games = [], i, g;
+  if (!names.length) { setStatus("Please select a game first.", "bad"); return; }
+  for (i = 0; i < names.length; i++) { g = gameInfo(names[i]); if (!g) return; games.push(g); }
+  var f = el("doFormat").checked, jobs = makeJobs(games, f);
+  if (jobs.length == 1) {
+    if (f ? !askFormat() : (jobs[0].d64 && !confirm("The D64 will overwrite the entire disk.\n\nContinue?"))) return;
+  } else if (!confirm("This series needs " + jobs.length + " disks. You will be asked to insert each one.\n\nStart?")) return;
   if (!begin()) return;
-  guard(function () {
-    var rest = function () { stepWrite(g, function () { stepVerify(g, function () { showDir(function () { finished(g); }); }); }); };
-    if (f) stepFormat(g.name, g.tracks, rest); else rest();
+  guard(function () { nextJob({ jobs: jobs, i: 0, format: f, good: [], bad: [], dirs: [] }); });
+}
+function nextJob(ser) {
+  if (ser.i >= ser.jobs.length) { endSeries(ser, false); return; }
+  var job = ser.jobs[ser.i], multi = ser.jobs.length > 1;
+  if (!multi) { runJob(ser, job); return; }
+  setStatus("Waiting for disk " + (ser.i + 1) + " of " + ser.jobs.length + " ...", "run");
+  try { window.focus(); } catch (e) {}
+  if (!confirm("Disk " + (ser.i + 1) + " of " + ser.jobs.length + "\n\nInsert the disk for:\n" + jobLabel(job) +
+      (ser.format || job.d64 ? "\n\nEVERYTHING on this disk will be erased!" : "") +
+      "\n\nOK = disk is inserted\nCancel = stop the series")) { endSeries(ser, true); return; }
+  if (!ser.dirs.length) { runJob(ser, job); return; }
+  // Protect the disks written in this series from being overwritten by mistake
+  setStatus("Checking the inserted disk ...", "run");
+  readDir(function (s) {
+    for (var k = 0; k < ser.dirs.length; k++)
+      if (s && s == ser.dirs[k]) {
+        if (confirm("This looks like a disk you have just written in this series.\n\nOK = overwrite it anyway\nCancel = insert another disk")) break;
+        nextJob(ser);
+        return;
+      }
+    runJob(ser, job);
   });
 }
-function finished(g) {
-  done(g.file + ": written and verified without errors.");
+function runJob(ser, job) {
+  var n = 0;
+  if (ser.jobs.length > 1) {
+    log("=== Disk " + (ser.i + 1) + " of " + ser.jobs.length + ": " + shortLabel(job));
+    failHook = function (msg) {
+      if (confirm(shortLabel(job) + " failed:\n" + msg + "\n\nOK = try again with another disk\nCancel = skip this one")) { nextJob(ser); return; }
+      ser.bad.push(shortLabel(job) + ": " + msg);
+      ser.i++;
+      nextJob(ser);
+    };
+  }
+  function nextFile() {
+    if (n < job.games.length) {
+      var g = job.games[n++];
+      stepWrite(g, function () { stepVerify(g, nextFile); });
+      return;
+    }
+    showDir(function (s) {
+      failHook = null;
+      if (/blocks free/i.test(s)) ser.dirs.push(s);
+      ser.good.push(shortLabel(job));
+      for (var k = 0; k < job.games.length; k++) hints(job.games[k]);
+      ser.i++;
+      nextJob(ser);
+    });
+  }
+  if (ser.format) stepFormat(job.name, job.tracks, nextFile);
+  else if (!job.d64) checkSpace(job.games, nextFile);
+  else nextFile();
+}
+function endSeries(ser, stopped) {
+  var total = ser.jobs.length, i;
+  failHook = null;
+  if (total == 1) { done(ser.good[0] + ": written and verified without errors."); return; }
+  log("----------------------------------------");
+  for (i = 0; i < ser.good.length; i++) log("OK      " + ser.good[i]);
+  for (i = 0; i < ser.bad.length; i++) log("FAILED  " + ser.bad[i]);
+  if (stopped) for (i = ser.i; i < total; i++) log("NOT DONE  " + shortLabel(ser.jobs[i]));
+  if (ser.good.length == total) { done("All " + total + " disks written and verified without errors."); return; }
+  setBusy(false);
+  setStatus((stopped ? "Series stopped: " : "Series finished: ") + ser.good.length + " of " + total + " disks OK. See the log below.", "bad");
+}
+function hints(g) {
   if (g.errInfo) log("Note: this image contains error info (often copy protection). It is not written to the disk, so the game may not start.");
   if (!g.d64) log("On the C64: LOAD\"" + g.name.toUpperCase() + "\",8,1");
   else log("On the C64: LOAD\"*\",8,1  then RUN");
 }
+
+// Before adding PRG files to a used disk: is there room, and are the names free?
+function checkSpace(games, next) {
+  setStatus("Checking free space ...", "run");
+  readDir(function (s) {
+    var m = /(\d+) blocks free/i.exec(s), need = 0, i;
+    if (!m) { fail("The disk could not be read. Is it formatted?"); return; }
+    for (i = 0; i < games.length; i++) {
+      need += games[i].blocks;
+      if (s.indexOf("\"" + games[i].name + "\"") >= 0) { fail("\"" + games[i].name + "\" is already on this disk."); return; }
+    }
+    log("Space: " + need + " blocks needed, " + m[1] + " free");
+    if (need > parseInt(m[1], 10)) { fail("Not enough space: " + need + " blocks needed, only " + m[1] + " free."); return; }
+    next();
+  });
+}
+
+// ---------- Backing up disks ----------
+function doRead() {
+  if (!confirm("Insert the disk you want to back up into drive " + dev() + ".\n\nThe disk is only read. For valuable disks, cover the write-protect notch first.\n\nContinue?")) return;
+  if (!begin()) return;
+  guard(readDisk);
+}
+function readDisk() {
+  setStatus("Reading directory ...", "run");
+  showDir(function (s) {
+    var path = askTarget(s);
+    if (!path) { setBusy(false); setStatus("Backup cancelled.", ""); return; }
+    var tmp = tmpDir + "\\read.d64";
+    kill(tmp);
+    setStatus("Reading disk ...", "run");
+    log("Backup to: " + path);
+    run("Reading disk", ["d64copy.exe -t " + mode() + " -r 5 -e 35 " + dev() + " \"" + tmp + "\""], true, function () {
+      var size = sizeOf(tmp), bad = "";
+      if (size != 174848 && size != 175531) { fail("The disk could not be read. Is it a formatted C64 disk?"); return; }
+      if (size == 175531) {
+        bad = badSectors(tmp);
+        log("Unreadable: " + bad);
+        if (!confirm("Not everything on this disk could be read:\n" + bad + "\n\nSave the incomplete image anyway?")) { fail("Backup not saved, disk has read errors."); return; }
+      }
+      try { fso.CopyFile(tmp, path, true); }
+      catch (e) { fail("Could not save " + path + ": " + e.message); return; }
+      kill(tmp);
+      showSaved(fso.GetFileName(path));
+      if (bad) { setBusy(false); setStatus("Saved with read errors: " + fso.GetFileName(path) + " (" + bad + ")", "bad"); log("Saved with read errors."); }
+      else done("Backup saved: " + path);
+      if (confirm((bad ? "Saved with read errors." : "Backup saved without read errors.") + "\n\nBack up another disk? Insert it now and click OK.") && begin()) guard(readDisk);
+    });
+  });
+}
+// Asks for a file name in the selected folder, returns the full path or ""
+function askTarget(dirText) {
+  var folder = el("selDir").value, m = /^\s*\d+\s+\.?\s*"([^"]*)"/.exec(dirText), base = fileName(m ? m[1] : ""), n = base, i = 2, a, p;
+  while (fso.FileExists(fso.BuildPath(folder, n + ".d64"))) n = base + " (" + (i++) + ")";
+  while (true) {
+    a = window.prompt("Save backup in " + folder + " as:", n);
+    if (a === null || typeof a == "undefined") return "";
+    n = fileName(String(a).replace(/\.d64$/i, ""));
+    p = fso.BuildPath(folder, n + ".d64");
+    if (!fso.FileExists(p) || confirm(n + ".d64 already exists.\n\nReplace it?")) return p;
+  }
+}
+function fileName(s) {
+  s = trim(s.replace(/[^A-Za-z0-9 _\-().!\u00c0-\u00ff]+/g, " ").replace(/\s+/g, " ")).replace(/\.+$/, "");
+  return s || "disk";
+}
+// d64copy appends one byte per sector after read errors: 1 = OK, anything else = bad
+function badSectors(path) {
+  var map = "", tr, se, k = 0, n = 0, tracks = [], hit;
+  try { var t = fso.OpenTextFile(path, 1); t.Skip(174848); map = t.ReadAll(); t.Close(); } catch (e) {}
+  if (map.length != 683) return "an unknown number of sectors";
+  for (tr = 1; tr <= 35; tr++) {
+    hit = false;
+    for (se = 0; se < (tr < 18 ? 21 : tr < 25 ? 19 : tr < 31 ? 18 : 17); se++)
+      if (map.charCodeAt(k++) != 1) { n++; hit = true; }
+    if (hit) tracks.push(tr);
+  }
+  return n + " unreadable sector(s) on track(s) " + tracks.join(", ");
+}
+function showSaved(file) {
+  el("filter").value = "";
+  loadGames();
+  var o = el("selGame").options;
+  for (var i = 0; i < o.length; i++) o[i].selected = shown[i].toLowerCase() == file.toLowerCase();
+  gameChanged();
+}
+
 function doFormatOnly() {
   var g = null;
-  if (el("selGame").selectedIndex >= 0) { g = game(); if (!g) return; }
+  if (selected().length == 1) { g = game(); if (!g) return; }
   if (!askFormat() || !begin()) return;
   guard(function () { stepFormat(g && g.d64 ? g.name : "games", g ? g.tracks : 35, function () { done("Disk formatted without errors."); }); });
 }
@@ -333,7 +560,10 @@ function doWrite() {
   var g = game(); if (!g) return;
   if (g.d64 && !confirm("The D64 will overwrite the entire disk.\n\nContinue?")) return;
   if (!begin()) return;
-  guard(function () { stepWrite(g, function () { setBusy(false); setStatus("Written but not verified yet. Now click \"Verify only\".", ""); }); });
+  guard(function () {
+    var write = function () { stepWrite(g, function () { setBusy(false); setStatus("Written but not verified yet. Now click \"Verify only\".", ""); }); };
+    if (g.d64) write(); else checkSpace([g], write);
+  });
 }
 function doVerify() {
   var g = game(); if (!g || !begin()) return;
@@ -378,13 +608,15 @@ function doReset() {
   <button id="bBase" class="small" onclick="chooseBase()">Browse</button>
   <div class="lab" style="margin-top:8px">Game (D64 or PRG) &nbsp; Search: <input id="filter" class="text" type="text" size="16" onkeyup="showGames()">
   <button id="bReload" class="small" onclick="loadDirs()">Refresh</button></div>
-  <select id="selGame" size="14" style="width:420px" onchange="gameChanged()"></select>
+  <select id="selGame" size="15" multiple style="width:420px" onchange="gameChanged()"></select>
+  <div class="lab" style="margin-top:4px">Ctrl or Shift + click selects several games</div>
  </td>
  <td width="14">&nbsp;</td>
  <td width="230">
   <button id="bAll" class="big" onclick="doAll()">Write + Verify</button>
-  <div style="margin-bottom:12px"><input type="checkbox" id="doFormat"><label for="doFormat">format first (erases everything)</label></div>
-  <div class="lab">Individual steps</div>
+  <div style="margin-bottom:8px"><input type="checkbox" id="doFormat" onclick="showSelection()"><label for="doFormat">format first (erases everything)</label></div>
+  <button id="bRead" onclick="doRead()">Back up disk to D64</button>
+  <div class="lab" style="margin-top:6px">Individual steps</div>
   <button id="bFormat" onclick="doFormatOnly()">1. Format only</button>
   <button id="bWrite" onclick="doWrite()">2. Write only</button>
   <button id="bVerify" onclick="doVerify()">3. Verify only</button>

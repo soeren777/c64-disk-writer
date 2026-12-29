@@ -1,6 +1,6 @@
 # C64 Disk Writer
 
-A small Windows XP front end for [OpenCBM](https://spiro.trikaliotis.net/opencbm). It writes C64 disk images (D64) and program files (PRG) to real 5.25" disks using a Commodore 1541 drive, then reads them back to verify every byte.
+A small Windows XP front end for [OpenCBM](https://spiro.trikaliotis.net/opencbm). It writes C64 disk images (D64) and program files (PRG) to real 5.25" disks using a Commodore 1541 drive, then reads them back to verify every byte. It can also back up your own disks to D64 images.
 
 It is a single `.hta` file and needs no installation besides OpenCBM.
 
@@ -57,12 +57,29 @@ Do not close the console windows while a job is running. A green status means th
 | D64 | Overwrites the entire disk. "Format first" is switched on automatically. |
 | PRG | Adds one file to a formatted disk, so several fit on one disk. |
 
+### Writing several disks
+
+1. Select several games with Ctrl or Shift + click.
+2. Click **Write + Verify**. The program asks for each disk in turn.
+
+Each D64 needs its own disk. PRG files share disks: with "format first" they are spread over as many disks as needed, without it they all go to the inserted disk. The status bar shows how many of the 664 blocks per disk the selected files need. Before adding files to a used disk, the program checks its free space. If a disk fails, you can try another one or skip it. A summary appears in the log at the end.
+
+### Backing up a disk
+
+1. Choose the folder for the image and insert the disk. For valuable disks, cover the write-protect notch first.
+2. Click **Back up disk to D64** and confirm the file name.
+
+If sectors cannot be read, the affected tracks are shown and you decide whether to keep the incomplete image.
+
+### Speed
+
 **Faster (serial2)** speeds up transfers. It only works if the 1541 is the only device on the cable.
 
 ## Limitations
 
 - D64 images with 35 or 40 tracks only
 - Error info stored in a D64 is not written, so some copy-protected games will not start
+- Backups cover the standard 35 tracks. Copy protection is not preserved, so backups of original games often do not run.
 - G64 and NIB images are not supported
 - PRG names are shortened to 16 characters without special characters. Games that load further files by name may need a D64 version instead.
 
