@@ -1,0 +1,16 @@
+# Never commit game images
+*.d64
+*.g64
+*.nib
+*.prg
+*.p00
+*.t64
+*.tap
+*.crt
+
+# OpenCBM packages
+opencbm*.zip
+
+# System files
+Thumbs.db
+.DS_Store

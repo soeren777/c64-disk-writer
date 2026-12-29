@@ -1,0 +1,404 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">
+<title>C64 Disk Writer</title>
+<hta:application id="oHTA" applicationname="C64DiskWriter" border="thin" maximizebutton="no" scroll="no" singleinstance="yes" contextmenu="no" selection="yes">
+<style>
+body { background:#40318d; color:#ffffff; font-family:Tahoma,Arial,sans-serif; font-size:12px; margin:12px; overflow:hidden; }
+td { font-size:12px; color:#ffffff; vertical-align:top; }
+h1 { font-family:"Lucida Console",monospace; font-size:16px; font-weight:bold; margin:0 0 10px 0; color:#b8b0f0; }
+select, input.text { font-family:Tahoma,Arial,sans-serif; font-size:12px; }
+button { font-family:Tahoma,Arial,sans-serif; font-size:12px; height:28px; width:100%; margin-bottom:5px; cursor:hand; }
+button.big { height:46px; font-size:14px; font-weight:bold; }
+button.small { width:auto; height:22px; margin:0; }
+#statusBox { padding:8px; font-size:14px; font-weight:bold; background:#2c2166; color:#ffffff; margin:8px 0; height:36px; }
+#logBox { width:100%; height:170px; font-family:"Lucida Console",monospace; font-size:11px; background:#1d1548; color:#d0ccff; border:1px solid #8a7fd6; }
+.lab { color:#d0ccff; padding-bottom:3px; }
+</style>
+<script language="JScript">
+// C64 Disk Writer for Windows XP + OpenCBM (XA1541)
+// Plain JScript 5, no additional software required.
+var VERSION = "1.1.0";
+
+var fso = new ActiveXObject("Scripting.FileSystemObject");
+var sh  = new ActiveXObject("WScript.Shell");
+
+var progDir = "", tmpDir = "", iniFile = "";
+var basePath = "C:\\c64";
+var files = [];          // all games in the selected folder
+var shown = [];          // games visible after filtering
+var busy = false, runId = 0, timer = null;
+
+// ---------- Helpers ----------
+function el(id) { return document.getElementById(id); }
+function trim(s) { return String(s).replace(/^\s+|\s+$/g, ""); }
+function log(s) { var l = el("logBox"); l.value += s + "\r\n"; l.scrollTop = l.scrollHeight; }
+function setStatus(s, kind) {
+  var d = el("statusBox");
+  d.innerText = s;
+  d.style.backgroundColor = kind == "ok" ? "#1f7a35" : kind == "bad" ? "#a02828" : kind == "run" ? "#8a5a00" : "#2c2166";
+}
+function setBusy(b) {
+  busy = b;
+  var ids = ["bAll","bFormat","bWrite","bVerify","bDir","bDetect","bReset","bBase","bReload","selDir","selGame","filter","drive","fast","doFormat"];
+  for (var i = 0; i < ids.length; i++) el(ids[i]).disabled = b;
+  el("bUnlock").disabled = !b;
+}
+function kill(p) { try { if (fso.FileExists(p)) fso.DeleteFile(p, true); } catch (e) {} }
+function readText(p) {
+  if (!fso.FileExists(p) || fso.GetFile(p).Size == 0) return "";
+  var t = fso.OpenTextFile(p, 1), s = t.ReadAll();
+  t.Close();
+  return s;
+}
+function sizeOf(p) { return fso.FileExists(p) ? fso.GetFile(p).Size : -1; }
+
+// ---------- Startup ----------
+function init() {
+  try { window.resizeTo(720, 700); } catch (e) {}
+  setBusy(false);
+  tmpDir = fso.GetSpecialFolder(2).ShortPath + "\\c64disk";
+  if (!fso.FolderExists(tmpDir)) fso.CreateFolder(tmpDir);
+  iniFile = sh.ExpandEnvironmentStrings("%APPDATA%") + "\\c64disk.ini";
+  try { var s = trim(readText(iniFile)); if (s) basePath = s; } catch (e) {}
+
+  var cand = [sh.ExpandEnvironmentStrings("%ProgramFiles%") + "\\opencbm", "C:\\Programme\\opencbm", "C:\\opencbm\\i386", "C:\\opencbm"];
+  for (var i = 0; i < cand.length && !progDir; i++)
+    if (fso.FileExists(cand[i] + "\\d64copy.exe")) progDir = cand[i];
+  if (!progDir) {
+    setBusy(true); el("bUnlock").disabled = true;
+    setStatus("OpenCBM not found (d64copy.exe is missing).", "bad");
+    return;
+  }
+  log("C64 Disk Writer " + VERSION);
+  log("OpenCBM: " + progDir);
+  loadDirs();
+}
+
+// ---------- Folders and games ----------
+function chooseBase() {
+  var f = null;
+  try { f = new ActiveXObject("Shell.Application").BrowseForFolder(0, "Folder containing your C64 games", 0x11, 0); } catch (e) {}
+  if (!f) return;
+  var p = "";
+  try { p = f.Self.Path; } catch (e) {}
+  if (!p || !fso.FolderExists(p)) return;
+  basePath = p;
+  try { var t = fso.CreateTextFile(iniFile, true); t.Write(p); t.Close(); } catch (e) {}
+  loadDirs();
+}
+function addOpt(sel, text, val) {
+  var o = document.createElement("OPTION");
+  sel.options.add(o);
+  o.text = text; o.value = val;
+}
+function loadDirs() {
+  var sel = el("selDir");
+  sel.options.length = 0;
+  if (!fso.FolderExists(basePath)) {
+    files = []; showGames();
+    setStatus("Please choose your games folder first.", "");
+    return;
+  }
+  addOpt(sel, basePath, basePath);
+  walk(basePath, "", 0, sel);
+  sel.selectedIndex = 0;
+  loadGames();
+}
+function walk(path, rel, depth, sel) {
+  if (depth > 3) return;
+  try {
+    var list = [], e = new Enumerator(fso.GetFolder(path).SubFolders);
+    for (; !e.atEnd(); e.moveNext()) list.push(String(e.item().Name));
+    list = sortNames(list);
+    for (var i = 0; i < list.length && sel.options.length < 1000; i++) {
+      var p = fso.BuildPath(path, list[i]);
+      addOpt(sel, rel + list[i], p);
+      walk(p, rel + list[i] + "\\", depth + 1, sel);
+    }
+  } catch (x) {}
+}
+// Sorts without a comparator: a sort callback failed with "Number expected" on XP
+function sortNames(list) {
+  var keys = [], out = [], i;
+  for (i = 0; i < list.length; i++) keys[i] = String(list[i]).toLowerCase() + "|" + list[i];
+  keys.sort();
+  for (i = 0; i < keys.length; i++) out[i] = keys[i].substr(keys[i].indexOf("|") + 1);
+  return out;
+}
+function loadGames() {
+  files = [];
+  var p = el("selDir").value;
+  try {
+    var e = new Enumerator(fso.GetFolder(p).Files);
+    for (; !e.atEnd(); e.moveNext()) {
+      var n = String(e.item().Name);
+      if (/\.(d64|prg)$/i.test(n)) files.push(n);
+    }
+  } catch (x) { log("Cannot read folder: " + p); }
+  files = sortNames(files);
+  showGames();
+  setStatus(files.length + " games found. Please select one.", "");
+}
+function showGames() {
+  var sel = el("selGame"), f = el("filter").value.toLowerCase();
+  sel.options.length = 0;
+  shown = [];
+  for (var i = 0; i < files.length; i++)
+    if (!f || files[i].toLowerCase().indexOf(f) >= 0) { shown.push(files[i]); addOpt(sel, files[i], files[i]); }
+}
+function gameChanged() {
+  var g = game(true);
+  if (!g) return;
+  el("doFormat").checked = g.d64;
+  setStatus(g.file + (g.d64 ? "  (full disk, " + g.tracks + " tracks)" : "  (single file, " + Math.ceil(g.size / 254) + " blocks)"), "");
+}
+// Returns the selected game or null
+function game(quiet) {
+  var i = el("selGame").selectedIndex;
+  if (i < 0) { if (!quiet) setStatus("Please select a game first.", "bad"); return null; }
+  var g = { file: shown[i] };
+  g.path = fso.BuildPath(el("selDir").value, g.file);
+  g.size = sizeOf(g.path);
+  if (g.size < 0) { setStatus("File not found: " + g.file, "bad"); return null; }
+  g.d64 = /\.d64$/i.test(g.file);
+  g.name = cbmName(g.file);
+  if (g.d64) {
+    if (g.size == 174848 || g.size == 175531) g.tracks = 35;
+    else if (g.size == 196608 || g.size == 197376) g.tracks = 40;
+    else { setStatus("Unsupported D64 size (" + g.size + " bytes).", "bad"); return null; }
+    g.bytes = g.tracks == 35 ? 174848 : 196608;
+    g.errInfo = g.size != g.bytes;
+  } else {
+    g.tracks = 35;
+    g.bytes = g.size;
+  }
+  g.tmp  = tmpDir + (g.d64 ? "\\image.d64" : "\\image.prg");
+  g.back = tmpDir + (g.d64 ? "\\back.d64"  : "\\back.prg");
+  return g;
+}
+function cbmName(file) {
+  var n = file.replace(/\.[^.]*$/, "").toLowerCase();
+  n = n.replace(/\u00e4/g, "ae").replace(/\u00f6/g, "oe").replace(/\u00fc/g, "ue").replace(/\u00df/g, "ss");
+  n = trim(n.replace(/[^a-z0-9\-]+/g, " ")).substr(0, 16);
+  return trim(n) || "game";
+}
+
+// ---------- Running commands ----------
+// cmds: array of lines; visible: show console window; cb(code) runs when finished
+function run(title, cmds, visible, cb) {
+  var bat = tmpDir + "\\job.cmd", res = tmpDir + "\\result.txt", part = tmpDir + "\\result.tmp";
+  var id = ++runId;
+  kill(res); kill(part);
+  var t = fso.CreateTextFile(bat, true);
+  t.WriteLine("@echo off");
+  t.WriteLine("chcp 1252 >nul");
+  t.WriteLine("title C64: " + title);
+  t.WriteLine("cd /d \"" + progDir + "\"");
+  t.WriteLine("echo " + title + " - please wait, do not close this window ...");
+  for (var i = 0; i < cmds.length; i++) t.WriteLine(cmds[i]);
+  t.WriteLine(">\"" + part + "\" echo %errorlevel%");
+  t.WriteLine("ren \"" + part + "\" result.txt");
+  t.Close();
+  sh.Run("cmd /c \"" + bat + "\"", visible ? 1 : 0, false);
+  if (timer) window.clearInterval(timer);
+  timer = window.setInterval(function () {
+    if (id != runId) return;
+    if (!fso.FileExists(res)) return;
+    window.clearInterval(timer); timer = null;
+    try { cb(parseInt(trim(readText(res)), 10)); }
+    catch (e) { fail("Internal error: " + e.message); }
+  }, 400);
+}
+function fail(msg) { setBusy(false); setStatus(msg, "bad"); log("ERROR: " + msg); }
+function done(msg) { setBusy(false); setStatus(msg, "ok"); log(msg); }
+function unlock() {
+  if (!confirm("Only use this if the console window was closed or is stuck.\n\nUnlock the controls?")) return;
+  runId++;
+  if (timer) { window.clearInterval(timer); timer = null; }
+  fail("Operation cancelled. Reset the drive if necessary.");
+}
+function dev() { return el("drive").value; }
+function mode() { return el("fast").checked ? "serial2" : "serial1"; }
+
+// ---------- Individual steps ----------
+function stepFormat(name, tracks, next) {
+  var out = tmpDir + "\\format.txt";
+  kill(out);
+  setStatus("Formatting and verifying disk ...", "run");
+  log("Format: " + name + " (" + tracks + " tracks)");
+  var c = "0123456789abcdefghijklmnopqrstuvwxyz";
+  var id = c.charAt(Math.floor(Math.random() * 36)) + c.charAt(Math.floor(Math.random() * 36));
+  run("Formatting", ["cbmforng.exe -c -v -s " + (tracks == 40 ? "-x " : "") + dev() + " \"" + name + "," + id + "\" >\"" + out + "\" 2>&1", "type \"" + out + "\""], true, function () {
+    var r = checkFormat(readText(out), tracks);
+    if (r.ok) { log("Format OK" + (r.retries ? " (" + r.retries + " retries, disk may be wearing out)" : "")); next(); }
+    else { log(readText(out)); fail(r.msg); }
+  });
+}
+// cbmforng reports "00, OK" even after giving up, so only the track table counts.
+function checkFormat(txt, tracks) {
+  if (/WRITE PROTECT/i.test(txt)) return { ok: false, msg: "Disk is write-protected." };
+  var lines = txt.split(/\r?\n/), good = {}, last = 0, retries = 0, rows = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var m = /^\s*(\d+)\s*\|\s*(\d*)\s*\|\s*\d+\s*\|.*\|\s*(OK|SYNC fail|vrfy fail|\.\/\.)\s*\|/.exec(lines[i]);
+    if (!m) continue;
+    rows++;
+    last = parseInt(m[1], 10);
+    if (m[2]) retries++;
+    good[last] = m[3] == "OK";
+  }
+  if (!rows) return { ok: false, msg: "Formatting failed. Is the drive on and a disk inserted?" };
+  if (last != tracks || !good[last]) return { ok: false, msg: "Formatting failed at track " + last + ". Use another disk." };
+  for (i = 1; i <= tracks; i++) if (good[i] === false) return { ok: false, msg: "Track " + i + " is bad. Use another disk." };
+  return { ok: true, retries: retries };
+}
+function stepWrite(g, next) {
+  setStatus("Writing " + g.file + " ...", "run");
+  log("Write: " + g.file);
+  kill(g.tmp);
+  fso.CopyFile(g.path, g.tmp, true);
+  var c = g.d64
+    ? "d64copy.exe -t " + mode() + " \"" + g.tmp + "\" " + dev()
+    : "cbmcopy.exe -w -R -f P -t " + mode() + " -o \"" + g.name + "\" " + dev() + " \"" + g.tmp + "\"";
+  run("Writing", [c], true, function (code) {
+    if (code !== 0) { fail("Writing failed (code " + code + "). Disk full or file name already on disk?"); return; }
+    next();
+  });
+}
+function stepVerify(g, next) {
+  var diff = tmpDir + "\\diff.txt";
+  setStatus("Reading back and comparing ...", "run");
+  log("Verify: " + g.file);
+  kill(g.tmp); kill(g.back); kill(diff);
+  fso.CopyFile(g.path, g.tmp, true);
+  var c = g.d64
+    ? "d64copy.exe -t " + mode() + " -e " + g.tracks + " " + dev() + " \"" + g.back + "\""
+    : "cbmcopy.exe -r -t " + mode() + " -o \"" + g.back + "\" " + dev() + " \"" + g.name + "\"";
+  run("Reading back and comparing", [c, "fc /b \"" + g.tmp + "\" \"" + g.back + "\" >\"" + diff + "\" 2>&1"], true, function () {
+    var r = checkVerify(g, sizeOf(g.back), readText(diff));
+    kill(g.tmp); kill(g.back);
+    if (r) fail(r); else next();
+  });
+}
+// null = no errors. After read errors d64copy appends an error table,
+// so the file size has to match exactly.
+function checkVerify(g, backSize, diffText) {
+  if (backSize < 0) return "Could not read the disk back. Check drive and disk.";
+  if (backSize != g.bytes) return "Read errors or wrong size. Write again or use another disk.";
+  if (!trim(diffText)) return "The comparison could not be run.";
+  var m = diffText.match(/(^|\n)[0-9A-F]{8}: [0-9A-F]{2} [0-9A-F]{2}/g);
+  if (m) return m.length + " differing byte(s). Write again or use another disk.";
+  return null;
+}
+function showDir(next) {
+  var out = tmpDir + "\\dir.txt";
+  kill(out);
+  run("Reading directory", ["cbmctrl.exe dir " + dev() + " >\"" + out + "\" 2>&1"], false, function () {
+    var s = trim(readText(out));
+    log(s || "(no output)");
+    next(s);
+  });
+}
+
+// ---------- Buttons ----------
+function askFormat() {
+  return confirm("The disk in drive " + dev() + " will be formatted.\nEVERYTHING on it will be erased!\n\nContinue?");
+}
+function begin() { if (busy) return false; setBusy(true); log("----------------------------------------"); return true; }
+function guard(fn) { try { fn(); } catch (e) { fail("Error: " + e.message); } }
+
+function doAll() {
+  var g = game(); if (!g) return;
+  var f = el("doFormat").checked;
+  if (f ? !askFormat() : (g.d64 && !confirm("The D64 will overwrite the entire disk.\n\nContinue?"))) return;
+  if (!begin()) return;
+  guard(function () {
+    var rest = function () { stepWrite(g, function () { stepVerify(g, function () { showDir(function () { finished(g); }); }); }); };
+    if (f) stepFormat(g.name, g.tracks, rest); else rest();
+  });
+}
+function finished(g) {
+  done(g.file + ": written and verified without errors.");
+  if (g.errInfo) log("Note: this image contains error info (often copy protection). It is not written to the disk, so the game may not start.");
+  if (!g.d64) log("On the C64: LOAD\"" + g.name.toUpperCase() + "\",8,1");
+  else log("On the C64: LOAD\"*\",8,1  then RUN");
+}
+function doFormatOnly() {
+  var g = null;
+  if (el("selGame").selectedIndex >= 0) { g = game(); if (!g) return; }
+  if (!askFormat() || !begin()) return;
+  guard(function () { stepFormat(g && g.d64 ? g.name : "games", g ? g.tracks : 35, function () { done("Disk formatted without errors."); }); });
+}
+function doWrite() {
+  var g = game(); if (!g) return;
+  if (g.d64 && !confirm("The D64 will overwrite the entire disk.\n\nContinue?")) return;
+  if (!begin()) return;
+  guard(function () { stepWrite(g, function () { setBusy(false); setStatus("Written but not verified yet. Now click \"Verify only\".", ""); }); });
+}
+function doVerify() {
+  var g = game(); if (!g || !begin()) return;
+  guard(function () { stepVerify(g, function () { done("No differences: the disk matches " + g.file + "."); }); });
+}
+function doDir() {
+  if (!begin()) return;
+  setStatus("Reading directory ...", "run");
+  guard(function () { showDir(function (s) { setBusy(false); setStatus(s ? "The directory is shown in the log below." : "No directory could be read.", s ? "" : "bad"); }); });
+}
+function doDetect() {
+  if (!begin()) return;
+  setStatus("Searching for drive ...", "run");
+  var out = tmpDir + "\\detect.txt";
+  kill(out);
+  guard(function () {
+    run("Detecting drive", ["cbmctrl.exe detect >\"" + out + "\" 2>&1"], false, function () {
+      var s = readText(out), m = /^\s*(\d+):\s*(.+)$/m.exec(s);
+      if (trim(s)) log(trim(s));
+      if (m) done("Drive " + m[1] + " found: " + trim(m[2])); else fail("No drive found. Is it switched on? Is the cable an XA1541?");
+    });
+  });
+}
+function doReset() {
+  if (!begin()) return;
+  setStatus("Resetting drive ...", "run");
+  guard(function () {
+    run("Resetting drive", ["cbmctrl.exe reset"], false, function (code) {
+      if (code === 0) done("Drive has been reset."); else fail("Reset failed.");
+    });
+  });
+}
+</script>
+</head>
+<body onload="init()">
+<h1>C64 DISK WRITER</h1>
+<table width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr>
+ <td>
+  <div class="lab">Games folder</div>
+  <select id="selDir" style="width:320px" onchange="loadGames()"></select>
+  <button id="bBase" class="small" onclick="chooseBase()">Browse</button>
+  <div class="lab" style="margin-top:8px">Game (D64 or PRG) &nbsp; Search: <input id="filter" class="text" type="text" size="16" onkeyup="showGames()">
+  <button id="bReload" class="small" onclick="loadDirs()">Refresh</button></div>
+  <select id="selGame" size="14" style="width:420px" onchange="gameChanged()"></select>
+ </td>
+ <td width="14">&nbsp;</td>
+ <td width="230">
+  <button id="bAll" class="big" onclick="doAll()">Write + Verify</button>
+  <div style="margin-bottom:12px"><input type="checkbox" id="doFormat"><label for="doFormat">format first (erases everything)</label></div>
+  <div class="lab">Individual steps</div>
+  <button id="bFormat" onclick="doFormatOnly()">1. Format only</button>
+  <button id="bWrite" onclick="doWrite()">2. Write only</button>
+  <button id="bVerify" onclick="doVerify()">3. Verify only</button>
+  <button id="bDir" onclick="doDir()">Show directory</button>
+  <div class="lab" style="margin-top:6px">Drive
+   <select id="drive"><option value="8" selected>8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option></select>
+   &nbsp;<input type="checkbox" id="fast"><label for="fast">faster (serial2)</label></div>
+  <button id="bDetect" onclick="doDetect()">Detect drive</button>
+  <button id="bReset" onclick="doReset()">Reset drive</button>
+ </td>
+</tr>
+</table>
+<div id="statusBox">Ready.</div>
+<textarea id="logBox" readonly wrap="off"></textarea>
+<div style="text-align:right;margin-top:6px"><button id="bUnlock" class="small" onclick="unlock()">Unlock controls</button></div>
+</body>
+</html>
