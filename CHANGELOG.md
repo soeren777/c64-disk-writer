@@ -5,7 +5,7 @@
 - User interface, comments and documentation translated to English
 - Renamed from `C64-Disketten-Schreiber.hta` to `c64-disk-writer.hta`
 - Version number shown in the log
-- No intended change to how disks are written. Not yet tested on real hardware.
+- No intended change to how disks are written. Confirmed on real hardware with D64 images (Windows XP, XA1541, 1541-II).
 
 ## 1.0.0 - 2026-12-29
 
