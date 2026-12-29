@@ -6,7 +6,7 @@
 - New: write several images in one go. Each D64 gets its own disk, PRG files are packed together.
 - A series asks for each disk, warns if a disk it has just written is still inserted, and lets you retry or skip after an error
 - New: shows how many of the 664 blocks the selected PRG files need, and checks free space and file names before adding files to a used disk
-- Not yet tested on real hardware.
+- Confirmed on real hardware: disk backup, a series of two D64 images, two PRG files on one disk (Windows XP, XA1541, 1541-II)
 
 ## 1.1.0 - 2026-12-29
 
