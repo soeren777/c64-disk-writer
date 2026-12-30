@@ -11,7 +11,7 @@ It is a single `.hta` file and needs no installation besides OpenCBM.
 ## Requirements
 
 - Windows XP (32-bit) with a built-in parallel port
-- XA1541 cable. An **XE1541 cable does not work** with OpenCBM.
+- XM1541 (tested) or XA1541 cable. An **XE1541 cable does not work** with OpenCBM.
 - Commodore 1541 or 1541-II
 - OpenCBM, tested with 0.4.99.104
 - DD disks (360 KB, 48 tpi). HD disks (1.2 MB) are unsuitable.

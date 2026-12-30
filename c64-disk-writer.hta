@@ -16,7 +16,7 @@ button.small { width:auto; height:22px; margin:0; }
 .lab { color:#d0ccff; padding-bottom:3px; }
 </style>
 <script language="JScript">
-// C64 Disk Writer for Windows XP + OpenCBM (XA1541)
+// C64 Disk Writer for Windows XP + OpenCBM (XM1541 or XA1541)
 // Plain JScript 5, no additional software required.
 var VERSION = "1.2.0";
 
@@ -583,7 +583,7 @@ function doDetect() {
     run("Detecting drive", ["cbmctrl.exe detect >\"" + out + "\" 2>&1"], false, function () {
       var s = readText(out), m = /^\s*(\d+):\s*(.+)$/m.exec(s);
       if (trim(s)) log(trim(s));
-      if (m) done("Drive " + m[1] + " found: " + trim(m[2])); else fail("No drive found. Is it switched on? Is the cable an XA1541?");
+      if (m) done("Drive " + m[1] + " found: " + trim(m[2])); else fail("No drive found. Is it switched on? Is the cable an XM1541 or XA1541?");
     });
   });
 }
